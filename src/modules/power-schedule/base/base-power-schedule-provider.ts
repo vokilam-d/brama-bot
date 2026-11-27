@@ -22,6 +22,13 @@ export abstract class BasePowerScheduleProvider implements OnApplicationBootstra
   private consecutiveErrorCount = 0;
   private isEmergencyShutdowns?: boolean;
   private pollTimer?: NodeJS.Timeout;
+  private pollLoopCount = 0;
+  /**
+   * Id of the running poll loop, set from the moment it starts, also while its first poll is in flight.
+   * A loop whose id is no longer this one stops after its current poll, so restarting polling while a poll
+   * is in flight never leaves two loops running.
+   */
+  private activePollLoopId?: number;
 
   constructor(
     protected readonly powerScheduleOrchestrator: PowerScheduleOrchestratorService,
@@ -71,33 +78,43 @@ export abstract class BasePowerScheduleProvider implements OnApplicationBootstra
   }
 
   onModuleDestroy(): void {
-    if (this.pollTimer) {
-      clearTimeout(this.pollTimer);
-    }
+    this.stopPolling();
   }
 
   private applyScheduleProviderEnabled(): void {
     const enabled = this.powerScheduleConfigService.isProviderEnabled(this.providerId);
-    if (enabled && !this.pollTimer) {
-      this.logger.debug(`${this.providerId} provider enabled, starting schedule polling`);
-      void this.schedulePollAndNotify();
-    } else if (!enabled && this.pollTimer) {
-      this.logger.debug(`${this.providerId} provider disabled, stopping schedule polling`);
-      clearTimeout(this.pollTimer);
-      this.pollTimer = undefined;
+    if (enabled && this.activePollLoopId === undefined) {
+      this.activePollLoopId = ++this.pollLoopCount;
+      this.logger.debug(`${this.providerId} provider enabled, starting schedule polling (pollLoopId=${this.activePollLoopId})`);
+      void this.schedulePollAndNotify(this.activePollLoopId);
+    } else if (!enabled && this.activePollLoopId !== undefined) {
+      this.logger.debug(`${this.providerId} provider disabled, stopping schedule polling (pollLoopId=${this.activePollLoopId})`);
+      this.stopPolling();
     }
   }
 
-  private async schedulePollAndNotify(): Promise<void> {
-    const enabled = this.powerScheduleConfigService.isProviderEnabled(this.providerId);
-    if (!enabled) {
+  private stopPolling(): void {
+    clearTimeout(this.pollTimer);
+    this.pollTimer = undefined;
+    this.activePollLoopId = undefined;
+  }
+
+  private async schedulePollAndNotify(pollLoopId: number): Promise<void> {
+    if (pollLoopId !== this.activePollLoopId) {
       return;
     }
-    await this.pollAndNotify();
-    this.pollTimer = setTimeout(() => this.schedulePollAndNotify(), this.pollIntervalMs);
+    if (!this.powerScheduleConfigService.isProviderEnabled(this.providerId)) {
+      this.stopPolling();
+      return;
+    }
+    await this.pollAndNotify(pollLoopId);
+    if (pollLoopId !== this.activePollLoopId) {
+      return;
+    }
+    this.pollTimer = setTimeout(() => this.schedulePollAndNotify(pollLoopId), this.pollIntervalMs);
   }
 
-  private async pollAndNotify(): Promise<void> {
+  private async pollAndNotify(pollLoopId: number): Promise<void> {
     try {
       const {
         schedules,
@@ -124,7 +141,7 @@ export abstract class BasePowerScheduleProvider implements OnApplicationBootstra
         }
 
         try {
-          this.logger.debug(`Sending ${this.providerId} schedule for ${dateIso}`);
+          this.logger.debug(`Sending ${this.providerId} schedule for ${dateIso} (pollLoopId=${pollLoopId})`);
           await this.powerScheduleOrchestrator.onScheduleChange(
             this.providerId,
             schedule.date,

@@ -50,6 +50,27 @@ interface YasnoGroupSchedule {
 
 type YasnoPlannedOutages = Record<string, YasnoGroupSchedule>;
 
+interface YasnoPlannedOutagesResponse {
+  planned: YasnoPlannedOutages;
+  headers: Record<string, unknown>;
+}
+
+/** Response headers that tell which server or cache answered, logged to tell apart responses that disagree. */
+const LOGGED_RESPONSE_HEADERS = [
+  'date',
+  'age',
+  'etag',
+  'last-modified',
+  'cache-control',
+  'x-cache',
+  'cf-cache-status',
+  'cf-ray',
+  'server',
+  'via',
+  'x-served-by',
+  'x-request-id',
+];
+
 @Injectable()
 export class YasnoScheduleService
   extends BasePowerScheduleProvider
@@ -62,6 +83,8 @@ export class YasnoScheduleService
   private readonly dsoId = CONFIG.yasno.dsoId;
   private readonly streetQuery = CONFIG.yasno.street;
   private readonly buildingQuery = CONFIG.yasno.building;
+  private readonly newestUpdatedOnByGroupKey = new Map<string, number>();
+  private lastGroupScheduleJson?: string;
 
   constructor(
     private readonly httpService: HttpService,
@@ -82,12 +105,17 @@ export class YasnoScheduleService
       return { schedules: [], isEmergencyShutdowns: null };
     }
 
-    const planned = await this.fetchPlannedOutages();
+    const { planned, headers } = await this.fetchPlannedOutages();
     const groupSchedule = planned[groupKey];
     if (!groupSchedule) {
       this.logger.error(`Yasno: No schedule for group ${groupKey} in planned-outages`);
       this.logger.debug(planned);
       void this.botService.sendMessageToOwner(new BotMessageText(`Yasno: No schedule for group ${groupKey} in planned-outages`));
+      return { schedules: [], isEmergencyShutdowns: null };
+    }
+
+    this.logGroupScheduleIfChanged(groupKey, groupSchedule, headers);
+    if (this.isOlderThanSeen(groupKey, groupSchedule)) {
       return { schedules: [], isEmergencyShutdowns: null };
     }
 
@@ -113,6 +141,53 @@ export class YasnoScheduleService
     const emergencyShutdownsUpdatedAt = groupSchedule.updatedOn ? new Date(groupSchedule.updatedOn) : undefined;
 
     return { schedules, isEmergencyShutdowns, emergencyShutdownsUpdatedAt, emergencyShutdownsGroupKey: groupKey };
+  }
+
+  /**
+   * Logs the group's schedule and the response headers whenever the schedule differs from the previous
+   * response, so responses that alternate between versions show which server or cache sent each one.
+   */
+  private logGroupScheduleIfChanged(
+    groupKey: string,
+    groupSchedule: YasnoGroupSchedule,
+    headers: Record<string, unknown>,
+  ): void {
+    const groupScheduleJson = JSON.stringify(groupSchedule);
+    if (groupScheduleJson === this.lastGroupScheduleJson) {
+      return;
+    }
+    this.lastGroupScheduleJson = groupScheduleJson;
+
+    const loggedHeaders = Object.fromEntries(
+      LOGGED_RESPONSE_HEADERS
+        .filter((name) => headers[name] !== undefined)
+        .map((name) => [name, headers[name]]),
+    );
+    this.logger.debug(
+      `Yasno: Group ${groupKey} schedule differs from previous response: ${groupScheduleJson}, headers: ${JSON.stringify(loggedHeaders)}`,
+    );
+  }
+
+  /**
+   * Whether the response was updated earlier than one already seen for the group. Yasno sometimes answers
+   * from an out-of-date copy, and acting on it would announce an old schedule as a new one.
+   */
+  private isOlderThanSeen(groupKey: string, groupSchedule: YasnoGroupSchedule): boolean {
+    const updatedOn = groupSchedule.updatedOn ? new Date(groupSchedule.updatedOn).getTime() : NaN;
+    if (Number.isNaN(updatedOn)) {
+      return false;
+    }
+
+    const newestUpdatedOn = this.newestUpdatedOnByGroupKey.get(groupKey);
+    if (newestUpdatedOn !== undefined && updatedOn < newestUpdatedOn) {
+      this.logger.debug(
+        `Yasno: Ignoring response for group ${groupKey} updated ${groupSchedule.updatedOn}, older than ${new Date(newestUpdatedOn).toISOString()}`,
+      );
+      return true;
+    }
+
+    this.newestUpdatedOnByGroupKey.set(groupKey, updatedOn);
+    return false;
   }
 
   private async resolveGroupKey(): Promise<string | null> {
@@ -199,11 +274,11 @@ export class YasnoScheduleService
     return data ?? null;
   }
 
-  private async fetchPlannedOutages(): Promise<YasnoPlannedOutages> {
+  private async fetchPlannedOutages(): Promise<YasnoPlannedOutagesResponse> {
     const url = `${YASNO_API}/regions/${this.regionId}/dsos/${this.dsoId}/planned-outages`;
-    const { data } = await firstValueFrom(
+    const { data, headers } = await firstValueFrom(
       this.httpService.get<YasnoPlannedOutages>(url),
     );
-    return data ?? {};
+    return { planned: data ?? {}, headers };
   }
 }

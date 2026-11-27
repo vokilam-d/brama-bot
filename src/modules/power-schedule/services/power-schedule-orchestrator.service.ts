@@ -262,12 +262,17 @@ export class PowerScheduleOrchestratorService implements OnApplicationBootstrap 
       normalizedSchedule.hours,
       normalizedSchedule.groupKey,
     );
-    const sentMessages = await this.deliverScheduleToGroups(
-      providerId,
-      dateIso,
-      messageText,
-      prevProcessed?.sentMessages ?? [],
-    );
+    let sentMessages = prevProcessed?.sentMessages ?? [];
+    if (!this.powerScheduleConfigService.isScheduleSendingEnabled()) {
+      this.sendDisabledNoticeToOwner('schedule', `${providerId}, ${dateIso}`, messageText);
+    } else if (this.isScheduleSendingInCooldown(dateIso)) {
+      // Not persisted: the processed schedule stays the one the groups were sent, so a provider whose
+      // responses alternate between two versions doesn't make the next one look new to the groups.
+      this.sendCooldownNoticeToOwner(providerId, dateIso, messageText);
+      return;
+    } else {
+      sentMessages = await this.sendChangedScheduleToGroups(providerId, dateIso, messageText, sentMessages);
+    }
     await this.persistProcessedSchedule({
       dateIso,
       providerId,
@@ -321,38 +326,36 @@ export class PowerScheduleOrchestratorService implements OnApplicationBootstrap 
       .add(BotMessageText.italic(buildScheduleSourceLine(providerId, groupKey)));
   }
 
+  /** Whether a schedule for the date was sent to the groups too recently to send another one. */
+  private isScheduleSendingInCooldown(dateIso: string): boolean {
+    const lastSentForDate = this.lastSentToGroupsAtByDate.get(dateIso);
+    return !!lastSentForDate && (Date.now() - lastSentForDate.getTime()) < SEND_TO_GROUPS_COOLDOWN_MS;
+  }
+
+  private sendCooldownNoticeToOwner(
+    providerId: PowerScheduleProviderId,
+    dateIso: string,
+    messageText: BotMessageText,
+  ): void {
+    this.logger.debug(`Schedule change skipped (cooldown): dateIso=${dateIso}, providerId=${providerId}`);
+    const ownerMessageText = new BotMessageText()
+      .addLine(`ATTENTION! Skipped (sent to groups in last ${SEND_TO_GROUPS_COOLDOWN_MINUTES} mins): ${dateIso}`)
+      .newLine()
+      .merge(messageText);
+    void this.botService.sendMessageToOwner(ownerMessageText);
+  }
+
   /**
-   * Sends a changed schedule to the groups unless sending is disabled or a schedule for the date was
-   * sent recently. Returns the messages the next schedule for the date replies to.
+   * Sends a changed schedule to the groups and starts the cooldown for its date.
+   * Returns the messages the next schedule for the date replies to.
    */
-  private async deliverScheduleToGroups(
+  private async sendChangedScheduleToGroups(
     providerId: PowerScheduleProviderId,
     dateIso: string,
     messageText: BotMessageText,
     sentMessages: IChatMessageRef[],
   ): Promise<IChatMessageRef[]> {
-    const params = `${providerId}, ${dateIso}`;
-    if (!this.powerScheduleConfigService.isScheduleSendingEnabled()) {
-      this.sendDisabledNoticeToOwner('schedule', params, messageText);
-      return sentMessages;
-    }
-
-    const now = new Date();
-    const lastSentForDate = this.lastSentToGroupsAtByDate.get(dateIso);
-    const withinCooldown = lastSentForDate
-      && (now.getTime() - lastSentForDate.getTime()) < SEND_TO_GROUPS_COOLDOWN_MS;
-
-    if (withinCooldown) {
-      this.logger.debug(`Schedule change skipped (cooldown): dateIso=${dateIso}, providerId=${providerId}`);
-      const ownerMessageText = new BotMessageText()
-        .addLine(`ATTENTION! Skipped (sent to groups in last ${SEND_TO_GROUPS_COOLDOWN_MINUTES} mins): ${dateIso}`)
-        .newLine()
-        .merge(messageText);
-      void this.botService.sendMessageToOwner(ownerMessageText);
-      return sentMessages;
-    }
-
-    this.lastSentToGroupsAtByDate.set(dateIso, now);
+    this.lastSentToGroupsAtByDate.set(dateIso, new Date());
     const sent = await this.sendScheduleMessageToGroups(messageText, sentMessages);
     this.sendSentCopyToOwner(dateIso, sent.broadcastId, messageText);
     this.logger.debug(`Schedule sent: dateIso=${dateIso}, providerId=${providerId}`);
