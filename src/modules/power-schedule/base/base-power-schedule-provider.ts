@@ -21,6 +21,12 @@ export abstract class BasePowerScheduleProvider implements OnApplicationBootstra
   protected readonly lastScheduleHashes = new Map<string, string>();
   private consecutiveErrorCount = 0;
   private isEmergencyShutdowns?: boolean;
+  /**
+   * Whether a poll has fetched schedules since the app started. The first one starts with empty
+   * `lastScheduleHashes` and `isEmergencyShutdowns`, so it reports everything it sees, most of it
+   * already processed before the restart.
+   */
+  private hasPolled = false;
   private pollTimer?: NodeJS.Timeout;
   private pollLoopCount = 0;
   /**
@@ -123,10 +129,13 @@ export abstract class BasePowerScheduleProvider implements OnApplicationBootstra
         emergencyShutdownsGroupKey,
       } = await this.fetchSchedules();
       this.consecutiveErrorCount = 0;
+      const isFirstPoll = !this.hasPolled;
+      this.hasPolled = true;
       await this.handleEmergencyShutdowns(
         isEmergencyShutdowns,
         emergencyShutdownsUpdatedAt ?? new Date(),
         emergencyShutdownsGroupKey,
+        isFirstPoll,
       );
       for (const schedule of schedules) {
         const dateIso = this.getDateIso(schedule);
@@ -146,6 +155,7 @@ export abstract class BasePowerScheduleProvider implements OnApplicationBootstra
             this.providerId,
             schedule.date,
             schedule,
+            isFirstPoll,
           );
           this.lastScheduleHashes.set(dateIso, hash);
         } catch (error) {
@@ -169,13 +179,20 @@ export abstract class BasePowerScheduleProvider implements OnApplicationBootstra
     isActive: boolean | null,
     updatedAt: Date,
     groupKey: string | undefined,
+    isFirstPoll: boolean,
   ): Promise<void> {
     if (isActive === null || isActive === this.isEmergencyShutdowns) {
       return;
     }
 
     try {
-      await this.powerScheduleOrchestrator.onEmergencyShutdownsChange(this.providerId, isActive, updatedAt, groupKey);
+      await this.powerScheduleOrchestrator.onEmergencyShutdownsChange(
+        this.providerId,
+        isActive,
+        updatedAt,
+        groupKey,
+        isFirstPoll,
+      );
       this.isEmergencyShutdowns = isActive;
     } catch (error) {
       this.handleError(error, `${this.providerId}: Failed to handle emergency shutdowns change`);

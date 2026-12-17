@@ -88,18 +88,21 @@ export class PowerScheduleOrchestratorService implements OnApplicationBootstrap 
    * Called by a provider when it detects a new or changed schedule for a date.
    * Orchestrator decides whether to send (most recent wins) and persists.
    * Serialized per dateIso to avoid race where two providers both send before either persists.
+   * `isFirstPoll`: reported by the provider's first poll since the app started, which reports every
+   * schedule it sees, so an unchanged one is expected and the owner is not told about it.
    */
   async onScheduleChange(
     providerId: PowerScheduleProviderId,
     date: Date,
     normalizedSchedule: INormalizedSchedule,
+    isFirstPoll: boolean,
   ): Promise<void> {
     const normalizedDate = normalizeScheduleDate(date);
     const dateIso = normalizedDate.toISOString();
 
     await this.withMutex(
       dateIso,
-      () => this.handleScheduleChange(providerId, dateIso, normalizedDate, normalizedSchedule),
+      () => this.handleScheduleChange(providerId, dateIso, normalizedDate, normalizedSchedule, isFirstPoll),
     );
   }
 
@@ -107,16 +110,18 @@ export class PowerScheduleOrchestratorService implements OnApplicationBootstrap 
    * Called by a provider when it sees emergency shutdowns start or end. The state is shared by all
    * providers: a state already sent is skipped, and when providers disagree the more recently
    * updated report wins. Serialized like schedules, so two providers reporting at once don't both send.
+   * `isFirstPoll`: as for schedules, an unchanged state from the first poll is skipped without telling the owner.
    */
   async onEmergencyShutdownsChange(
     providerId: PowerScheduleProviderId,
     isActive: boolean,
     updatedAt: Date,
-    groupKey?: string,
+    groupKey: string | undefined,
+    isFirstPoll: boolean,
   ): Promise<void> {
     await this.withMutex(
       EMERGENCY_SHUTDOWNS_MUTEX_KEY,
-      () => this.handleEmergencyShutdownsChange(providerId, isActive, updatedAt, groupKey),
+      () => this.handleEmergencyShutdownsChange(providerId, isActive, updatedAt, groupKey, isFirstPoll),
     );
   }
 
@@ -144,7 +149,8 @@ export class PowerScheduleOrchestratorService implements OnApplicationBootstrap 
     providerId: PowerScheduleProviderId,
     isActive: boolean,
     updatedAt: Date,
-    groupKey?: string,
+    groupKey: string | undefined,
+    isFirstPoll: boolean,
   ): Promise<void> {
     const prevProcessed = await this.findProcessedEmergencyShutdowns();
     const messageText = buildEmergencyShutdownsMessage(providerId, isActive, groupKey);
@@ -159,9 +165,11 @@ export class PowerScheduleOrchestratorService implements OnApplicationBootstrap 
 
     if (prevProcessed?.isActive === isActive) {
       this.logger.debug(`Emergency shutdowns change ignored (not changed): ${logParams}`);
-      void this.botService.sendMessageToOwner(
-        new BotMessageText().addLine(`Skipped (not changed): `).newLine().merge(messageText),
-      );
+      if (!isFirstPoll) {
+        void this.botService.sendMessageToOwner(
+          new BotMessageText().addLine(`Skipped (not changed): `).newLine().merge(messageText),
+        );
+      }
       if (updatedAt.getTime() > prevProcessed.updatedAt.getTime()) {
         await this.persistEmergencyShutdowns(processed);
       }
@@ -247,11 +255,15 @@ export class PowerScheduleOrchestratorService implements OnApplicationBootstrap 
     dateIso: string,
     normalizedDate: Date,
     normalizedSchedule: INormalizedSchedule,
+    isFirstPoll: boolean,
   ): Promise<void> {
     const prevProcessed = await this.findProcessedSchedule(dateIso);
 
     if (prevProcessed && !this.isScheduleChanged(prevProcessed.scheduleItemHours, normalizedSchedule.hours)) {
-      this.handleUnchangedSchedule(providerId, dateIso, normalizedDate, normalizedSchedule);
+      this.logger.debug(`Schedule change ignored (not changed): dateIso=${dateIso}, providerId=${providerId}`);
+      if (!isFirstPoll) {
+        this.sendUnchangedNoticeToOwner(providerId, dateIso, normalizedDate, normalizedSchedule);
+      }
       return;
     }
 
@@ -289,13 +301,12 @@ export class PowerScheduleOrchestratorService implements OnApplicationBootstrap 
     });
   }
 
-  private handleUnchangedSchedule(
+  private sendUnchangedNoticeToOwner(
     providerId: PowerScheduleProviderId,
     dateIso: string,
     normalizedDate: Date,
     normalizedSchedule: INormalizedSchedule,
   ): void {
-    this.logger.debug(`Schedule change ignored (not changed): dateIso=${dateIso}, providerId=${providerId}`);
     const messageText = new BotMessageText()
       .addLine(`Skipped (not changed, ${dateIso}): `)
       .newLine()
