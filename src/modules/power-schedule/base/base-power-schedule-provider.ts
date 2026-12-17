@@ -11,6 +11,7 @@ import { BotService } from '../../bot/services/bot.service';
 import { PowerScheduleConfigService } from '../services/power-schedule-config.service';
 import { BotMessageText } from '../../bot/helpers/bot-message-text.helper';
 
+/** Failed polls in a row after which the owner is told, once per failure streak. */
 const CONSECUTIVE_ERROR_THRESHOLD = 3;
 
 export abstract class BasePowerScheduleProvider implements OnApplicationBootstrap, OnModuleDestroy {
@@ -19,7 +20,12 @@ export abstract class BasePowerScheduleProvider implements OnApplicationBootstra
   protected abstract readonly providerId: PowerScheduleProviderId;
 
   protected readonly lastScheduleHashes = new Map<string, string>();
+  /** Failed polls in a row; the owner is told at the threshold, and again once a poll succeeds. */
   private consecutiveErrorCount = 0;
+  /** How many failed polls of the current streak had each error message. */
+  private readonly errorCountsByMessage = new Map<string, number>();
+  /** The error the owner was told about at the threshold, set until the streak ends. */
+  private reportedErrorMessage?: string;
   private isEmergencyShutdowns?: boolean;
   /**
    * Whether a poll has fetched schedules since the app started. The first one starts with empty
@@ -128,7 +134,7 @@ export abstract class BasePowerScheduleProvider implements OnApplicationBootstra
         emergencyShutdownsUpdatedAt,
         emergencyShutdownsGroupKey,
       } = await this.fetchSchedules();
-      this.consecutiveErrorCount = 0;
+      this.endErrorStreak();
       const isFirstPoll = !this.hasPolled;
       this.hasPolled = true;
       await this.handleEmergencyShutdowns(
@@ -166,12 +172,44 @@ export abstract class BasePowerScheduleProvider implements OnApplicationBootstra
         }
       }
     } catch (error) {
-      this.consecutiveErrorCount++;
-      if (this.consecutiveErrorCount >= CONSECUTIVE_ERROR_THRESHOLD) {
-        this.handleError(error, `${this.providerId}: Failed to fetch schedule`);
-        this.consecutiveErrorCount = 0;
-      }
+      this.recordPollError(error);
     }
+  }
+
+  /** Counts a failed poll, telling the owner only when the streak reaches the threshold. */
+  private recordPollError(error: Error): void {
+    const message = error.message ?? String(error);
+    this.consecutiveErrorCount++;
+    this.errorCountsByMessage.set(message, (this.errorCountsByMessage.get(message) ?? 0) + 1);
+
+    const description = `${this.providerId}: Failed to fetch schedule (${this.consecutiveErrorCount} polls in a row)`;
+    if (this.consecutiveErrorCount === CONSECUTIVE_ERROR_THRESHOLD) {
+      this.reportedErrorMessage = message;
+      this.handleError(error, description);
+    } else {
+      this.logger.error(`${description}: ${error.stack ?? message}`);
+    }
+  }
+
+  /**
+   * Ends the failure streak on a successful poll. If the owner was told about it, tells them it is
+   * resolved, with the streak's other errors, each with the number of polls that failed with it.
+   */
+  private endErrorStreak(): void {
+    if (this.reportedErrorMessage !== undefined) {
+      const text = new BotMessageText(
+        `${this.providerId}: Fetching schedule resolved after ${this.consecutiveErrorCount} failed polls`,
+      );
+      const otherErrors = [...this.errorCountsByMessage].filter(([message]) => message !== this.reportedErrorMessage);
+      if (otherErrors.length) {
+        text.newLine().addLine(`Other errors:`);
+        otherErrors.forEach(([message, count]) => text.addLine(`- ${message} (${count} polls)`));
+      }
+      void this.botService.sendMessageToOwner(text);
+    }
+    this.consecutiveErrorCount = 0;
+    this.errorCountsByMessage.clear();
+    this.reportedErrorMessage = undefined;
   }
 
   /** Passes emergency shutdowns state changes to the orchestrator, which decides whether to send. */

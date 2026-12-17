@@ -80,7 +80,7 @@ interface DtekFetchResult {
 
 const INCAPSULA_WAIT_MS = 4000;
 const GET_HOME_NUM_TIMEOUT_MS = 30_000;
-const ERROR_EXCERPT_MAX_LENGTH = 500;
+const ERROR_EXCERPT_MAX_LENGTH = 250;
 /** Text of the attention popup DTEK shows while emergency shutdowns are in effect. */
 const EMERGENCY_SHUTDOWNS_TEXT = 'введені екстрені відключення електроенергії';
 
