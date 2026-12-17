@@ -94,6 +94,8 @@ export class DtekScheduleService
   protected readonly providerId = PowerScheduleProviderId.Dtek;
   private readonly street = CONFIG.dtek.street;
   private readonly building = CONFIG.dtek.building;
+  private readonly powerSupplyFeedIndex = CONFIG.dtek.powerSupplyFeedIndex;
+  private readonly fallbackPowerSupplyFeedIndex = CONFIG.dtek.fallbackPowerSupplyFeedIndex;
 
   private skippedDates: Set<string> = new Set();
 
@@ -118,7 +120,10 @@ export class DtekScheduleService
     }
 
     const { response, fact, isEmergencyShutdowns } = payload;
-    const emergencyShutdownsGroupKey = response.data?.[this.building]?.sub_type_reason?.[0]?.replace(/^GPV/, '');
+    const subTypeReasons = response.data?.[this.building]?.sub_type_reason;
+    const subTypeReason = this.resolveSubTypeReason(subTypeReasons);
+
+    const emergencyShutdownsGroupKey = subTypeReason?.replace(/^GPV/, '');
     return { schedules: this.buildSchedules(response, fact), isEmergencyShutdowns, emergencyShutdownsGroupKey };
   }
 
@@ -129,7 +134,7 @@ export class DtekScheduleService
     }
 
     const buildingInfo = response.data?.[this.building];
-    const groupKey = buildingInfo?.sub_type_reason?.[0];
+    const groupKey = this.resolveSubTypeReason(buildingInfo?.sub_type_reason);
     if (!groupKey) {
       this.logger.warn(`DTEK response does not contain sub_type_reason for building ${this.building}`);
       return [];
@@ -257,5 +262,13 @@ export class DtekScheduleService
     }
 
     return normalizeScheduleDate(new Date(numeric * 1000));
+  }
+  
+  private resolveSubTypeReason(subTypeReasons: string[] | undefined): string | undefined {
+    let subTypeReason = subTypeReasons?.[this.powerSupplyFeedIndex];
+    if (subTypeReason === undefined) {
+      subTypeReason = subTypeReasons?.[this.fallbackPowerSupplyFeedIndex];
+    }
+    return subTypeReason;
   }
 }

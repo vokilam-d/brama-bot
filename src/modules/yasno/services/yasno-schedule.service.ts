@@ -83,6 +83,7 @@ export class YasnoScheduleService
   private readonly dsoId = CONFIG.yasno.dsoId;
   private readonly streetQuery = CONFIG.yasno.street;
   private readonly buildingQuery = CONFIG.yasno.building;
+  private readonly fallbackBuildingQuery = CONFIG.yasno.fallbackBuilding;
   private readonly newestUpdatedOnByGroupKey = new Map<string, number>();
   private lastGroupScheduleJson?: string;
 
@@ -233,27 +234,17 @@ export class YasnoScheduleService
   }
 
   private async resolveHouseId(streetId: number): Promise<number | null> {
-    const url = `${YASNO_API}/addresses/v2/houses`;
-    const { data } = await firstValueFrom(
-      this.httpService.get<YasnoIdValue[]>(url, {
-        params: {
-          regionId: this.regionId,
-          streetId,
-          query: this.buildingQuery,
-          dsoId: this.dsoId,
-        },
-      }),
-    );
-
-    const match = data?.[0];
-    if (!match) {
-      this.logger.warn(`Yasno: House not found for street ${streetId}, query "${this.buildingQuery}"`);
-      this.logger.debug(data);
-      void this.botService.sendMessageToOwner(new BotMessageText(`Yasno: House not found for street ${streetId}, query "${this.buildingQuery}"`));
-      return null;
+    let houseId = await this.fetchHouseId(streetId, this.buildingQuery);
+    if (!houseId) {
+      houseId = await this.fetchHouseId(streetId, this.fallbackBuildingQuery);
     }
 
-    return match.id;
+    if (!houseId) {
+      this.logger.warn(`Yasno: House not found for street ${streetId}, query "${this.buildingQuery}", fallback query "${this.fallbackBuildingQuery}"`);
+      void this.botService.sendMessageToOwner(new BotMessageText(`Yasno: House not found for street ${streetId}, query "${this.buildingQuery}", fallback query "${this.fallbackBuildingQuery}"`));
+    }
+
+    return houseId || null;
   }
 
   private async fetchGroup(
@@ -280,5 +271,21 @@ export class YasnoScheduleService
       this.httpService.get<YasnoPlannedOutages>(url),
     );
     return { planned: data ?? {}, headers };
+  }
+
+  private async fetchHouseId(streetId: number, buildingQuery: string): Promise<number | null> {
+    const url = `${YASNO_API}/addresses/v2/houses`;
+    const { data } = await firstValueFrom(
+      this.httpService.get<YasnoIdValue[]>(url, {
+        params: {
+          regionId: this.regionId,
+          streetId,
+          query: buildingQuery,
+          dsoId: this.dsoId,
+        },
+      }),
+    );
+
+    return data?.[0]?.id;
   }
 }

@@ -843,7 +843,7 @@ export class BotService implements OnApplicationBootstrap {
   }
 
   private async setWebhook(): Promise<void> {
-    const websiteOrigin = `https://xnmjn8h3-3500.euw.devtunnels.ms`;
+    const websiteOrigin = `https://7t79mbxq-3500.euw.devtunnels.ms`;
     // const websiteOrigin = `https://klondike.com.ua`;
 
     const webhookUrl = `${websiteOrigin}/brama-bot/api/v1/bot/tg-webhook`;
