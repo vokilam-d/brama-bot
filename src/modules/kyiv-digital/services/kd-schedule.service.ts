@@ -45,10 +45,8 @@ export class KdScheduleService
   override async fetchSchedules(): Promise<IPowerScheduleFetchResult> {
     await this.kdService.whenReady();
     const weekSchedule = await this.kdService.getWeekSchedule();
-    // Emergency shutdowns are not detected for Kyiv Digital
-    const isEmergencyShutdowns = null;
     if (!weekSchedule?.length) {
-      return { schedules: [], isEmergencyShutdowns };
+      throw new Error(`Kyiv Digital: Week schedule is empty`);
     }
 
     const today = normalizeScheduleDate(new Date());
@@ -65,7 +63,8 @@ export class KdScheduleService
       schedules.push({ date, hours: item.hours });
     }
 
-    return { schedules, isEmergencyShutdowns };
+    // Emergency shutdowns are not detected for Kyiv Digital
+    return { schedules, isEmergencyShutdowns: null };
   }
 
   /**

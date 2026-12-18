@@ -11,7 +11,6 @@ import { BotMessageText } from '../../bot/helpers/bot-message-text.helper';
 import { AxiosError, AxiosResponse } from 'axios';
 import { KdProcessedFeedItem } from '../schemas/kd-processed-feed-item.schema';
 import { IScheduleItem, IScheduleResponse } from '../interfaces/schedule-response.interface';
-import { wait } from '../../../helpers/wait.function';
 import { pad } from '../../../helpers/pad.function';
 import { IDtekObjectsResponse } from '../interfaces/dtek-response.interface';
 
@@ -315,28 +314,11 @@ export class KdService implements OnApplicationBootstrap {
     await this.persistConfig();
   }
 
-  async getWeekSchedule(tryCount: number = 1): Promise<IScheduleItem[] | null> {
+  async getWeekSchedule(): Promise<IScheduleItem[] | undefined> {
     const url = `${this.apiHost}/v4/dtek/${CONFIG.kyivDigital.dtekObjectId}`;
     const requestConfig = this.buildRequestConfig('get', url);
-
-    let response: AxiosResponse<IScheduleResponse>;
-    try {
-      response = await firstValueFrom(this.httpService.request<IScheduleResponse>(requestConfig));
-    } catch (e) {
-      this.onError(e, `Failed to get schedule`, tryCount >= 3);
-
-      const noAuthStatuses = [401, 403];
-      if (tryCount <= 3 && !noAuthStatuses.includes((e as AxiosError).response?.status)) {
-        const nextRequestDelay = CONFIG.kyivDigital.feedRequestIntervalMs * 10;
-        this.logger.warn(`Re-fetching schedule in "${nextRequestDelay / 1000} sec"...`);
-        await wait(nextRequestDelay);
-        return this.getWeekSchedule(tryCount + 1);
-      }
-
-      return null;
-    }
-
-    return response.data.schedule ?? null;
+    const response = await firstValueFrom(this.httpService.request<IScheduleResponse>(requestConfig));
+    return response.data.schedule;
   }
 
   private async checkDtekObject(tryCount: number = 1): Promise<void> {

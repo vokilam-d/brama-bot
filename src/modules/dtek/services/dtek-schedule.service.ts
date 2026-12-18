@@ -113,13 +113,7 @@ export class DtekScheduleService
   }
 
   override async fetchSchedules(): Promise<IPowerScheduleFetchResult> {
-    const payload = await this.fetchDtekPagePayload();
-    if (!payload) {
-      this.logger.warn('fetchSchedules: returning [] (no payload)');
-      return { schedules: [], isEmergencyShutdowns: null };
-    }
-
-    const { response, fact, isEmergencyShutdowns } = payload;
+    const { response, fact, isEmergencyShutdowns } = await this.fetchDtekPagePayload();
     const subTypeReasons = response.data?.[this.building]?.sub_type_reason;
     const subTypeReason = this.resolveSubTypeReason(subTypeReasons);
 
@@ -129,20 +123,17 @@ export class DtekScheduleService
 
   private buildSchedules(response: DtekGetHomeNumResponse, fact?: DtekFactPayload): INormalizedSchedule[] {
     if (!response.result) {
-      this.logger.warn(`DTEK response missing result flag`);
-      return [];
+      throw new Error(`DTEK response missing result flag`);
     }
 
     const buildingInfo = response.data?.[this.building];
     const groupKey = this.resolveSubTypeReason(buildingInfo?.sub_type_reason);
     if (!groupKey) {
-      this.logger.warn(`DTEK response does not contain sub_type_reason for building ${this.building}`);
-      return [];
+      throw new Error(`DTEK response does not contain sub_type_reason for building ${this.building}`);
     }
 
     if (!fact?.data) {
-      this.logger.warn(`DTEK fact data is empty`);
-      return [];
+      throw new Error(`DTEK fact data is empty`);
     }
 
     const schedules: INormalizedSchedule[] = [];
@@ -180,7 +171,7 @@ export class DtekScheduleService
     return schedules;
   }
 
-  private async fetchDtekPagePayload(): Promise<DtekFetchResult | null> {
+  private async fetchDtekPagePayload(): Promise<DtekFetchResult> {
     const result = await this.puppeteerService.executeWithPage(async (page) => {
       await page.setViewport({ width: 1920, height: 1080 });
       await page.setUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36`);

@@ -18,7 +18,6 @@ import { PowerScheduleOrchestratorService } from '../../power-schedule/services/
 import { normalizeScheduleDate } from '../../power-schedule/helpers/normalize-schedule-date.helper';
 import { BotService } from '../../bot/services/bot.service';
 import { PowerScheduleConfigService } from '../../power-schedule/services/power-schedule-config.service';
-import { BotMessageText } from '../../bot/helpers/bot-message-text.helper';
 import {
   normalizeYasnoSlots,
   YasnoSlot,
@@ -102,17 +101,11 @@ export class YasnoScheduleService
 
   override async fetchSchedules(): Promise<IPowerScheduleFetchResult> {
     const groupKey = await this.resolveGroupKey();
-    if (!groupKey) {
-      return { schedules: [], isEmergencyShutdowns: null };
-    }
-
     const { planned, headers } = await this.fetchPlannedOutages();
     const groupSchedule = planned[groupKey];
     if (!groupSchedule) {
-      this.logger.error(`Yasno: No schedule for group ${groupKey} in planned-outages`);
       this.logger.debug(planned);
-      void this.botService.sendMessageToOwner(new BotMessageText(`Yasno: No schedule for group ${groupKey} in planned-outages`));
-      return { schedules: [], isEmergencyShutdowns: null };
+      throw new Error(`Yasno: No schedule for group ${groupKey} in planned-outages`);
     }
 
     this.logGroupScheduleIfChanged(groupKey, groupSchedule, headers);
@@ -191,26 +184,14 @@ export class YasnoScheduleService
     return false;
   }
 
-  private async resolveGroupKey(): Promise<string | null> {
+  private async resolveGroupKey(): Promise<string> {
     const streetId = await this.resolveStreetId();
-    if (!streetId) {
-      return null;
-    }
-
     const houseId = await this.resolveHouseId(streetId);
-    if (!houseId) {
-      return null;
-    }
-
     const group = await this.fetchGroup(streetId, houseId);
-    if (!group) {
-      return null;
-    }
-
     return `${group.group}.${group.subgroup}`;
   }
 
-  private async resolveStreetId(): Promise<number | null> {
+  private async resolveStreetId(): Promise<number> {
     const url = `${YASNO_API}/addresses/v2/streets`;
     const { data } = await firstValueFrom(
       this.httpService.get<YasnoIdValue[]>(url, {
@@ -224,33 +205,30 @@ export class YasnoScheduleService
 
     const match = data?.[0];
     if (!match) {
-      this.logger.error(`Yasno: Street not found for query "${this.streetQuery}"`);
       this.logger.debug(data);
-      void this.botService.sendMessageToOwner(new BotMessageText(`Yasno: Street not found for query "${this.streetQuery}"`));
-      return null;
+      throw new Error(`Yasno: Street not found for query "${this.streetQuery}"`);
     }
 
     return match.id;
   }
 
-  private async resolveHouseId(streetId: number): Promise<number | null> {
+  private async resolveHouseId(streetId: number): Promise<number> {
     let houseId = await this.fetchHouseId(streetId, this.buildingQuery);
     if (!houseId) {
       houseId = await this.fetchHouseId(streetId, this.fallbackBuildingQuery);
     }
 
     if (!houseId) {
-      this.logger.warn(`Yasno: House not found for street ${streetId}, query "${this.buildingQuery}", fallback query "${this.fallbackBuildingQuery}"`);
-      void this.botService.sendMessageToOwner(new BotMessageText(`Yasno: House not found for street ${streetId}, query "${this.buildingQuery}", fallback query "${this.fallbackBuildingQuery}"`));
+      throw new Error(`Yasno: House not found for street ${streetId}, query "${this.buildingQuery}", fallback query "${this.fallbackBuildingQuery}"`);
     }
 
-    return houseId || null;
+    return houseId;
   }
 
   private async fetchGroup(
     streetId: number,
     houseId: number,
-  ): Promise<YasnoGroupResponse | null> {
+  ): Promise<YasnoGroupResponse> {
     const url = `${YASNO_API}/addresses/v2/group`;
     const { data } = await firstValueFrom(
       this.httpService.get<YasnoGroupResponse>(url, {
@@ -262,7 +240,11 @@ export class YasnoScheduleService
         },
       }),
     );
-    return data ?? null;
+    if (!data) {
+      throw new Error(`Yasno: Group not found for street ${streetId}, house ${houseId}`);
+    }
+
+    return data;
   }
 
   private async fetchPlannedOutages(): Promise<YasnoPlannedOutagesResponse> {
